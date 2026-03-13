@@ -1,14 +1,18 @@
 /**
- * Tests for supply-chain v2 changes:
+ * Tests for supply-chain v2/v3 changes:
  *
- * - Proto: ais_disruptions field added to ChokepointInfo
- * - Cache keys bumped to v2 for chokepoints & minerals
+ * - Proto: ais_disruptions field added to ChokepointInfo (v2)
+ * - Proto: directions field added to ChokepointInfo (v3)
+ * - Proto: DirectionalDwt message + directional_dwt field on ChokepointInfo (v3)
+ * - Cache keys bumped to v3 for chokepoints
+ * - Chokepoint handler: Cape of Good Hope, Gibraltar, Bosphorus, Dardanelles added (v3)
+ * - Chokepoint handler: directions + directionalDwt fields (v3)
  * - Chokepoint handler: description format, aisDisruptions output, rename, TTL
  * - Minerals handler: top-3 producers, Nickel/Copper removed, v2 cache
  * - Shipping handler: updated series names
  * - Gateway: new 'daily' cache tier, minerals moved to daily
  * - Service client: circuit breaker TTLs aligned
- * - SupplyChainPanel: unavailable banner logic, AIS disruption display
+ * - SupplyChainPanel: unavailable banner logic, AIS disruption display, directions display
  * - Locale: tab labels updated
  */
 
@@ -47,6 +51,23 @@ describe('ChokepointInfo proto has ais_disruptions field', () => {
     assert.match(proto, /repeated string affected_routes\s*=\s*9/);
     assert.match(proto, /string description\s*=\s*10/);
   });
+
+  it('declares directions as repeated string at field 12', () => {
+    assert.match(proto, /repeated\s+string\s+directions\s*=\s*12/,
+      'directions field should be repeated string at field number 12');
+  });
+
+  it('declares directional_dwt as repeated DirectionalDwt at field 13', () => {
+    assert.match(proto, /repeated\s+DirectionalDwt\s+directional_dwt\s*=\s*13/,
+      'directional_dwt field should be repeated DirectionalDwt at field number 13');
+  });
+
+  it('defines DirectionalDwt message with direction, dwt_thousand_tonnes, wow_change_pct', () => {
+    assert.match(proto, /message\s+DirectionalDwt/);
+    assert.match(proto, /string\s+direction\s*=\s*1/);
+    assert.match(proto, /double\s+dwt_thousand_tonnes\s*=\s*2/);
+    assert.match(proto, /double\s+wow_change_pct\s*=\s*3/);
+  });
 });
 
 // ========================================================================
@@ -65,6 +86,38 @@ describe('Generated types include aisDisruptions', () => {
   it('server ChokepointInfo has aisDisruptions: number', () => {
     assert.match(serverSrc, /aisDisruptions:\s*number/,
       'Server type must include aisDisruptions field');
+  });
+
+  it('client ChokepointInfo has directions: string[]', () => {
+    assert.match(clientSrc, /directions:\s*string\[\]/,
+      'Client type must include directions field');
+  });
+
+  it('server ChokepointInfo has directions: string[]', () => {
+    assert.match(serverSrc, /directions:\s*string\[\]/,
+      'Server type must include directions field');
+  });
+
+  it('client ChokepointInfo has directionalDwt: DirectionalDwt[]', () => {
+    assert.match(clientSrc, /directionalDwt:\s*DirectionalDwt\[\]/,
+      'Client type must include directionalDwt field');
+  });
+
+  it('server ChokepointInfo has directionalDwt: DirectionalDwt[]', () => {
+    assert.match(serverSrc, /directionalDwt:\s*DirectionalDwt\[\]/,
+      'Server type must include directionalDwt field');
+  });
+
+  it('client defines DirectionalDwt interface', () => {
+    assert.match(clientSrc, /interface\s+DirectionalDwt/);
+    assert.match(clientSrc, /dwtThousandTonnes:\s*number/);
+    assert.match(clientSrc, /wowChangePct:\s*number/);
+  });
+
+  it('server defines DirectionalDwt interface', () => {
+    assert.match(serverSrc, /interface\s+DirectionalDwt/);
+    assert.match(serverSrc, /dwtThousandTonnes:\s*number/);
+    assert.match(serverSrc, /wowChangePct:\s*number/);
   });
 });
 
@@ -88,6 +141,40 @@ describe('OpenAPI spec includes aisDisruptions', () => {
     assert.match(yamlSpec, /aisDisruptions:/, 'aisDisruptions missing from YAML spec');
     assert.match(yamlSpec, /aisDisruptions:\s*\n\s*type:\s*integer/, 'YAML aisDisruptions should be type integer');
   });
+
+  it('JSON spec has directions property on ChokepointInfo', () => {
+    const parsed = JSON.parse(jsonSpec);
+    const cpSchema = parsed.components.schemas.ChokepointInfo;
+    assert.ok(cpSchema.properties.directions, 'directions missing from JSON spec');
+    assert.equal(cpSchema.properties.directions.type, 'array');
+    assert.equal(cpSchema.properties.directions.items.type, 'string');
+  });
+
+  it('YAML spec has directions property', () => {
+    assert.match(yamlSpec, /directions:/, 'directions missing from YAML spec');
+  });
+
+  it('JSON spec has directionalDwt property on ChokepointInfo', () => {
+    const parsed = JSON.parse(jsonSpec);
+    const cpSchema = parsed.components.schemas.ChokepointInfo;
+    assert.ok(cpSchema.properties.directionalDwt, 'directionalDwt missing from JSON spec');
+    assert.equal(cpSchema.properties.directionalDwt.type, 'array');
+  });
+
+  it('JSON spec defines DirectionalDwt schema', () => {
+    const parsed = JSON.parse(jsonSpec);
+    const dwtSchema = parsed.components.schemas.DirectionalDwt;
+    assert.ok(dwtSchema, 'DirectionalDwt schema missing from JSON spec');
+    assert.ok(dwtSchema.properties.direction);
+    assert.ok(dwtSchema.properties.dwtThousandTonnes);
+    assert.ok(dwtSchema.properties.wowChangePct);
+  });
+
+  it('YAML spec has DirectionalDwt schema', () => {
+    assert.match(yamlSpec, /DirectionalDwt:/, 'DirectionalDwt schema missing from YAML spec');
+    assert.match(yamlSpec, /dwtThousandTonnes:/, 'dwtThousandTonnes missing from YAML spec');
+    assert.match(yamlSpec, /wowChangePct:/, 'wowChangePct missing from YAML spec');
+  });
 });
 
 // ========================================================================
@@ -101,7 +188,7 @@ describe('Cache keys bumped to v2', () => {
   const mineralsSrc = readSrc('server/worldmonitor/supply-chain/v1/get-critical-minerals.ts');
 
   it('bootstrap.js chokepoints key is v2', () => {
-    assert.match(bootstrapSrc, /chokepoints:\s*'supply_chain:chokepoints:v2'/);
+    assert.match(bootstrapSrc, /chokepoints:\s*'supply_chain:chokepoints:v3'/);
   });
 
   it('bootstrap.js minerals key is v2', () => {
@@ -109,7 +196,7 @@ describe('Cache keys bumped to v2', () => {
   });
 
   it('cache-keys.ts chokepoints key is v2', () => {
-    assert.match(cacheKeysSrc, /chokepoints:\s*'supply_chain:chokepoints:v2'/);
+    assert.match(cacheKeysSrc, /chokepoints:\s*'supply_chain:chokepoints:v3'/);
   });
 
   it('cache-keys.ts minerals key is v2', () => {
@@ -117,7 +204,7 @@ describe('Cache keys bumped to v2', () => {
   });
 
   it('chokepoint handler uses v2 redis key', () => {
-    assert.match(chokepointSrc, /REDIS_CACHE_KEY\s*=\s*'supply_chain:chokepoints:v2'/);
+    assert.match(chokepointSrc, /REDIS_CACHE_KEY\s*=\s*'supply_chain:chokepoints:v3'/);
   });
 
   it('minerals handler uses v2 redis key', () => {
@@ -169,13 +256,27 @@ describe('Chokepoint handler v2 changes', () => {
       'Old vague description removed');
   });
 
-  it('includes all 6 chokepoints (Suez, Malacca, Hormuz, Bab el-Mandeb, Panama, Taiwan)', () => {
+  it('includes all 10 chokepoints', () => {
     assert.match(src, /id:\s*'suez'/);
-    assert.match(src, /id:\s*'malacca'/);
-    assert.match(src, /id:\s*'hormuz'/);
+    assert.match(src, /id:\s*'malacca_strait'/);
+    assert.match(src, /id:\s*'hormuz_strait'/);
     assert.match(src, /id:\s*'bab_el_mandeb'/);
     assert.match(src, /id:\s*'panama'/);
-    assert.match(src, /id:\s*'taiwan'/);
+    assert.match(src, /id:\s*'taiwan_strait'/);
+    assert.match(src, /id:\s*'cape_of_good_hope'/);
+    assert.match(src, /id:\s*'gibraltar'/);
+    assert.match(src, /id:\s*'bosphorus'/);
+    assert.match(src, /id:\s*'dardanelles'/);
+  });
+
+  it('emits directions array in the response object', () => {
+    assert.match(src, /directions:\s*cp\.directions/,
+      'Should set directions from cp.directions');
+  });
+
+  it('emits directionalDwt array in the response object', () => {
+    assert.match(src, /directionalDwt:/,
+      'Should emit directionalDwt in the response');
   });
 });
 
@@ -321,6 +422,24 @@ describe('SupplyChainPanel v2 changes', () => {
   it('has fallback for aisDisruptions when absent (v1 cache compat)', () => {
     assert.match(src, /cp\.aisDisruptions\s*\?\?\s*\(/,
       'Should have nullish coalescing fallback for aisDisruptions');
+  });
+
+  it('displays directions when present', () => {
+    assert.match(src, /cp\.directions/,
+      'Should reference cp.directions in the chokepoint card');
+  });
+
+  it('displays directionalDwt when DWT data is present', () => {
+    assert.match(src, /cp\.directionalDwt/,
+      'Should reference cp.directionalDwt in the chokepoint card');
+    assert.match(src, /dwtThousandTonnes/,
+      'Should display DWT thousand tonnes');
+    assert.match(src, /wowChangePct/,
+      'Should display week-over-week change');
+  });
+
+  it('uses i18n key for DWT departures label', () => {
+    assert.match(src, /t\('components\.supplyChain\.dwtDepartures'\)/);
   });
 });
 
@@ -524,6 +643,87 @@ describe('Composite disruption score', () => {
 });
 
 // ========================================================================
+// 13c. DWT upstream module structure
+// ========================================================================
+
+describe('DWT upstream module', () => {
+  const src = readSrc('server/worldmonitor/supply-chain/v1/_dwt-upstream.ts');
+
+  it('uses SP_GLOBAL_API_KEY env variable', () => {
+    assert.match(src, /process\.env\.SP_GLOBAL_API_KEY/);
+  });
+
+  it('uses SP_GLOBAL_BASE_URL env variable with default', () => {
+    assert.match(src, /process\.env\.SP_GLOBAL_BASE_URL/);
+    assert.match(src, /api\.spglobal\.com\/maritime\/v1/);
+  });
+
+  it('uses Redis caching via cachedFetchJson', () => {
+    assert.match(src, /cachedFetchJson/);
+    assert.match(src, /supply_chain:dwt_departures:v1/);
+  });
+
+  it('returns null when API key is not configured', () => {
+    assert.match(src, /if\s*\(\s*!SP_GLOBAL_API_KEY\s*\)\s*return\s*null/);
+  });
+
+  it('uses Bearer token authentication', () => {
+    assert.match(src, /Authorization.*Bearer/);
+  });
+
+  it('has 15-second fetch timeout', () => {
+    assert.match(src, /15[_]?000/);
+  });
+
+  it('exports getDwtDepartures function', () => {
+    assert.match(src, /export\s+async\s+function\s+getDwtDepartures/);
+  });
+
+  it('exports ChokepointDwtData and DwtDataPoint types', () => {
+    assert.match(src, /export\s+interface\s+ChokepointDwtData/);
+    assert.match(src, /export\s+interface\s+DwtDataPoint/);
+  });
+
+  it('maps all 10 chokepoint IDs to S&P Global slugs', () => {
+    assert.match(src, /suez:\s*'suez-canal'/);
+    assert.match(src, /malacca_strait:\s*'malacca-strait'/);
+    assert.match(src, /hormuz_strait:\s*'hormuz-strait'/);
+    assert.match(src, /bab_el_mandeb:\s*'bab-el-mandeb'/);
+    assert.match(src, /panama:\s*'panama-canal'/);
+    assert.match(src, /taiwan_strait:\s*'taiwan-strait'/);
+    assert.match(src, /cape_of_good_hope:\s*'cape-good-hope'/);
+    assert.match(src, /gibraltar:\s*'gibraltar-strait'/);
+    assert.match(src, /bosphorus:\s*'bosphorus-strait'/);
+    assert.match(src, /dardanelles:\s*'dardanelles-strait'/);
+  });
+
+  it('uses 1-hour Redis TTL', () => {
+    assert.match(src, /REDIS_CACHE_TTL\s*=\s*3600/);
+  });
+});
+
+// ========================================================================
+// 13d. Chokepoint handler integrates DWT upstream
+// ========================================================================
+
+describe('Chokepoint handler DWT integration', () => {
+  const src = readSrc('server/worldmonitor/supply-chain/v1/get-chokepoint-status.ts');
+
+  it('imports getDwtDepartures from _dwt-upstream', () => {
+    assert.match(src, /import.*getDwtDepartures.*from.*_dwt-upstream/);
+  });
+
+  it('fetches DWT data in parallel with nav warnings and vessel snapshot', () => {
+    assert.match(src, /getDwtDepartures\(\)/);
+    assert.match(src, /Promise\.all\(/);
+  });
+
+  it('uses buildDirectionalDwt helper to merge upstream data', () => {
+    assert.match(src, /buildDirectionalDwt/);
+  });
+});
+
+// ========================================================================
 // 14. Chokepoint threat config + expanded keywords (behavioural)
 // ========================================================================
 
@@ -532,14 +732,18 @@ import { CHOKEPOINTS, THREAT_CONFIG_LAST_REVIEWED } from '../server/worldmonitor
 const cpById = Object.fromEntries(CHOKEPOINTS.map(cp => [cp.id, cp]));
 
 describe('Chokepoint threat level config', () => {
-  it('exports all 6 chokepoints', () => {
-    assert.equal(CHOKEPOINTS.length, 6);
+  it('exports all 10 chokepoints', () => {
+    assert.equal(CHOKEPOINTS.length, 10);
     assert.ok(cpById.suez);
-    assert.ok(cpById.malacca);
-    assert.ok(cpById.hormuz);
+    assert.ok(cpById.malacca_strait);
+    assert.ok(cpById.hormuz_strait);
     assert.ok(cpById.bab_el_mandeb);
     assert.ok(cpById.panama);
-    assert.ok(cpById.taiwan);
+    assert.ok(cpById.taiwan_strait);
+    assert.ok(cpById.cape_of_good_hope);
+    assert.ok(cpById.gibraltar);
+    assert.ok(cpById.bosphorus);
+    assert.ok(cpById.dardanelles);
   });
 
   it('every entry has required fields', () => {
@@ -556,7 +760,7 @@ describe('Chokepoint threat level config', () => {
   });
 
   it('Hormuz uses war_zone threat level', () => {
-    assert.equal(cpById.hormuz.threatLevel, 'war_zone');
+    assert.equal(cpById.hormuz_strait.threatLevel, 'war_zone');
   });
 
   it('Bab el-Mandeb uses critical threat level', () => {
@@ -567,31 +771,60 @@ describe('Chokepoint threat level config', () => {
     assert.equal(cpById.suez.threatLevel, 'high');
   });
 
-  it('Taiwan uses elevated threat level', () => {
-    assert.equal(cpById.taiwan.threatLevel, 'elevated');
+  it('Taiwan, Bosphorus, and Dardanelles use elevated threat level', () => {
+    assert.equal(cpById.taiwan_strait.threatLevel, 'elevated');
+    assert.equal(cpById.bosphorus.threatLevel, 'elevated');
+    assert.equal(cpById.dardanelles.threatLevel, 'elevated');
   });
 
-  it('Malacca and Panama use normal threat level', () => {
-    assert.equal(cpById.malacca.threatLevel, 'normal');
+  it('Malacca, Panama, Cape of Good Hope, and Gibraltar use normal threat level', () => {
+    assert.equal(cpById.malacca_strait.threatLevel, 'normal');
     assert.equal(cpById.panama.threatLevel, 'normal');
+    assert.equal(cpById.cape_of_good_hope.threatLevel, 'normal');
+    assert.equal(cpById.gibraltar.threatLevel, 'normal');
   });
 
   it('Hormuz threatDescription mentions Iran-Israel war', () => {
-    assert.ok(cpById.hormuz.threatDescription.includes('Iran-Israel'));
+    assert.ok(cpById.hormuz_strait.threatDescription.includes('Iran-Israel'));
   });
 
   it('Bab el-Mandeb threatDescription mentions Houthi', () => {
     assert.ok(cpById.bab_el_mandeb.threatDescription.includes('Houthi'));
   });
 
-  it('Malacca and Panama have empty threatDescription', () => {
-    assert.equal(cpById.malacca.threatDescription, '');
+  it('Malacca, Panama, Cape of Good Hope, and Gibraltar have empty threatDescription', () => {
+    assert.equal(cpById.malacca_strait.threatDescription, '');
     assert.equal(cpById.panama.threatDescription, '');
+    assert.equal(cpById.cape_of_good_hope.threatDescription, '');
+    assert.equal(cpById.gibraltar.threatDescription, '');
+  });
+
+  it('Bosphorus threatDescription mentions Montreux', () => {
+    assert.ok(cpById.bosphorus.threatDescription.includes('Montreux'));
+  });
+
+  it('Dardanelles threatDescription mentions Montreux', () => {
+    assert.ok(cpById.dardanelles.threatDescription.includes('Montreux'));
+  });
+
+  it('Bosphorus areaKeywords include istanbul and black sea', () => {
+    assert.ok(cpById.bosphorus.areaKeywords.includes('istanbul'));
+    assert.ok(cpById.bosphorus.areaKeywords.includes('black sea'));
+  });
+
+  it('Dardanelles areaKeywords include gallipoli and aegean', () => {
+    assert.ok(cpById.dardanelles.areaKeywords.includes('gallipoli'));
+    assert.ok(cpById.dardanelles.areaKeywords.includes('aegean'));
+  });
+
+  it('Bosphorus and Dardanelles use northbound/southbound', () => {
+    assert.deepEqual(cpById.bosphorus.directions, ['northbound', 'southbound']);
+    assert.deepEqual(cpById.dardanelles.directions, ['northbound', 'southbound']);
   });
 
   it('Hormuz areaKeywords include gulf of oman and strait of hormuz', () => {
-    assert.ok(cpById.hormuz.areaKeywords.includes('gulf of oman'));
-    assert.ok(cpById.hormuz.areaKeywords.includes('strait of hormuz'));
+    assert.ok(cpById.hormuz_strait.areaKeywords.includes('gulf of oman'));
+    assert.ok(cpById.hormuz_strait.areaKeywords.includes('strait of hormuz'));
   });
 
   it('Bab el-Mandeb areaKeywords include houthi and yemen', () => {
@@ -600,7 +833,7 @@ describe('Chokepoint threat level config', () => {
   });
 
   it('Taiwan areaKeywords include south china sea', () => {
-    assert.ok(cpById.taiwan.areaKeywords.includes('south china sea'));
+    assert.ok(cpById.taiwan_strait.areaKeywords.includes('south china sea'));
   });
 
   it('descriptions reference JWC for listed areas', () => {
@@ -612,5 +845,40 @@ describe('Chokepoint threat level config', () => {
     assert.ok(THREAT_CONFIG_LAST_REVIEWED, 'THREAT_CONFIG_LAST_REVIEWED should be exported');
     assert.ok(!isNaN(Date.parse(THREAT_CONFIG_LAST_REVIEWED)),
       'THREAT_CONFIG_LAST_REVIEWED should be a valid date');
+  });
+
+  it('every chokepoint has a directions array', () => {
+    for (const cp of CHOKEPOINTS) {
+      assert.ok(Array.isArray(cp.directions), `${cp.id}: directions must be an array`);
+      assert.ok(cp.directions.length >= 2, `${cp.id}: must have at least 2 directions`);
+    }
+  });
+
+  it('Hormuz and Gibraltar use eastbound/westbound', () => {
+    assert.deepEqual(cpById.hormuz_strait.directions, ['eastbound', 'westbound']);
+    assert.deepEqual(cpById.gibraltar.directions, ['eastbound', 'westbound']);
+  });
+
+  it('Cape of Good Hope uses eastbound/westbound', () => {
+    assert.deepEqual(cpById.cape_of_good_hope.directions, ['eastbound', 'westbound']);
+  });
+
+  it('Suez and Panama use northbound/southbound', () => {
+    assert.deepEqual(cpById.suez.directions, ['northbound', 'southbound']);
+    assert.deepEqual(cpById.panama.directions, ['northbound', 'southbound']);
+  });
+
+  it('Malacca uses northbound/southbound', () => {
+    assert.deepEqual(cpById.malacca_strait.directions, ['northbound', 'southbound']);
+  });
+
+  it('Cape of Good Hope areaKeywords include cape town and south africa', () => {
+    assert.ok(cpById.cape_of_good_hope.areaKeywords.includes('cape town'));
+    assert.ok(cpById.cape_of_good_hope.areaKeywords.includes('south africa'));
+  });
+
+  it('Gibraltar areaKeywords include mediterranean and algeciras', () => {
+    assert.ok(cpById.gibraltar.areaKeywords.includes('mediterranean'));
+    assert.ok(cpById.gibraltar.areaKeywords.includes('algeciras'));
   });
 });

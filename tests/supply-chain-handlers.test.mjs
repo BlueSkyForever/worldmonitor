@@ -124,7 +124,7 @@ describe('Chokepoint assignment', () => {
     );
     assert.equal(
       resolveChokepointId({ text: 'New advisory issued for Strait of Hormuz tanker traffic' }),
-      'hormuz',
+      'hormuz_strait',
     );
   });
 
@@ -141,7 +141,7 @@ describe('Chokepoint assignment', () => {
         text: '',
         location: { latitude: 26.6, longitude: 56.2 }, // near Hormuz
       }),
-      'hormuz',
+      'hormuz_strait',
     );
   });
 
@@ -152,6 +152,54 @@ describe('Chokepoint assignment', () => {
         location: { latitude: 30.4, longitude: 32.3 }, // near Suez
       }),
       'bab_el_mandeb',
+    );
+  });
+
+  it('matches Cape of Good Hope by name', () => {
+    assert.equal(
+      resolveChokepointId({ text: 'Tanker rerouted via Cape of Good Hope due to Red Sea crisis' }),
+      'cape_of_good_hope',
+    );
+  });
+
+  it('matches Strait of Gibraltar by name', () => {
+    assert.equal(
+      resolveChokepointId({ text: 'Vessel transit delayed at Strait of Gibraltar' }),
+      'gibraltar',
+    );
+  });
+
+  it('uses nearest location for Cape of Good Hope', () => {
+    assert.equal(
+      resolveChokepointId({
+        text: '',
+        location: { latitude: -34.4, longitude: 18.5 }, // near Cape Town
+      }),
+      'cape_of_good_hope',
+    );
+  });
+
+  it('matches Bosphorus Strait by name', () => {
+    assert.equal(
+      resolveChokepointId({ text: 'Traffic suspension at the Bosphorus due to heavy fog' }),
+      'bosphorus',
+    );
+  });
+
+  it('matches Dardanelles by name', () => {
+    assert.equal(
+      resolveChokepointId({ text: 'Tanker queue forming at the Dardanelles strait' }),
+      'dardanelles',
+    );
+  });
+
+  it('uses nearest location for Bosphorus', () => {
+    assert.equal(
+      resolveChokepointId({
+        text: '',
+        location: { latitude: 41.1, longitude: 29.0 }, // near Istanbul
+      }),
+      'bosphorus',
     );
   });
 });

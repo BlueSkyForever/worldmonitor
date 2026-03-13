@@ -15,10 +15,11 @@ import type {
 import { cachedFetchJson } from '../../../_shared/redis';
 import { listNavigationalWarnings } from '../../maritime/v1/list-navigational-warnings';
 import { getVesselSnapshot } from '../../maritime/v1/get-vessel-snapshot';
+import { getDwtDepartures, type ChokepointDwtData } from './_dwt-upstream';
 // @ts-expect-error — .mjs module, no declaration file
 import { computeDisruptionScore, scoreToStatus, SEVERITY_SCORE, THREAT_LEVEL } from './_scoring.mjs';
 
-const REDIS_CACHE_KEY = 'supply_chain:chokepoints:v2';
+const REDIS_CACHE_KEY = 'supply_chain:chokepoints:v3';
 const REDIS_CACHE_TTL = 300; // 5 min
 const THREAT_CONFIG_MAX_AGE_DAYS = 120;
 const NEARBY_CHOKEPOINT_RADIUS_KM = 300;
@@ -26,6 +27,26 @@ const THREAT_CONFIG_STALE_NOTE = `Threat baseline last reviewed > ${THREAT_CONFI
 
 type ThreatLevel = 'war_zone' | 'critical' | 'high' | 'elevated' | 'normal';
 type GeoCoordinates = { latitude: number; longitude: number };
+
+/**
+ * Directional flow labels for chokepoints that have meaningful
+ * directional traffic patterns (e.g. eastbound/westbound tanker DWT).
+ * Matches the S&P Global Market Intelligence directional taxonomy.
+ */
+type DirectionLabel = 'eastbound' | 'westbound' | 'northbound' | 'southbound';
+
+/**
+ * DWT (deadweight tonnage) departure metric for a single direction at a chokepoint.
+ * Values come from S&P Global Market Intelligence vessel tracking data.
+ * When no upstream data is available, fields default to 0.
+ */
+interface DirectionalDwt {
+  direction: DirectionLabel;
+  /** Current week DWT departing (thousands of metric tonnes). */
+  dwtThousandTonnes: number;
+  /** Week-over-week change in DWT departing (percentage). */
+  wowChangePct: number;
+}
 
 interface ChokepointConfig {
   id: string;
@@ -56,6 +77,12 @@ interface ChokepointConfig {
   threatLevel: ThreatLevel;
   /** Short explanation of the threat classification, shown in description. */
   threatDescription: string;
+  /**
+   * Directional flow labels tracked at this chokepoint.
+   * Aligns with S&P Global / UBS Evidence Lab tanker DWT departure data.
+   * Empty array means no directional breakdown is available.
+   */
+  directions: DirectionLabel[];
 }
 
 /**
@@ -66,12 +93,16 @@ interface ChokepointConfig {
 export const THREAT_CONFIG_LAST_REVIEWED = '2026-03-04';
 
 export const CHOKEPOINTS: ChokepointConfig[] = [
-  { id: 'suez', name: 'Suez Canal', lat: 30.45, lon: 32.35, primaryKeywords: ['suez canal', 'suez'], areaKeywords: ['suez canal', 'suez', 'gulf of suez', 'red sea'], routes: ['China-Europe (Suez)', 'Gulf-Europe Oil', 'Qatar LNG-Europe'], threatLevel: 'high', threatDescription: 'JWC Listed Area — adjacent to active Red Sea conflict and Iran-Israel war spillover' },
-  { id: 'malacca', name: 'Strait of Malacca', lat: 1.43, lon: 103.5, primaryKeywords: ['strait of malacca', 'malacca'], areaKeywords: ['strait of malacca', 'malacca', 'singapore strait'], routes: ['China-Middle East Oil', 'China-Europe (via Suez)', 'Japan-Middle East Oil'], threatLevel: 'normal', threatDescription: '' },
-  { id: 'hormuz', name: 'Strait of Hormuz', lat: 26.56, lon: 56.25, primaryKeywords: ['strait of hormuz', 'hormuz'], areaKeywords: ['strait of hormuz', 'hormuz', 'persian gulf', 'arabian gulf', 'gulf of oman', 'iran naval', 'iran military'], routes: ['Gulf Oil Exports', 'Qatar LNG', 'Iran Exports'], threatLevel: 'war_zone', threatDescription: 'Active conflict — Iran-Israel war; Iranian naval blockade risk and mines reported in Persian Gulf' },
-  { id: 'bab_el_mandeb', name: 'Bab el-Mandeb', lat: 12.58, lon: 43.33, primaryKeywords: ['bab el-mandeb', 'bab al-mandab'], areaKeywords: ['bab el-mandeb', 'bab al-mandab', 'mandeb', 'aden', 'houthi', 'yemen', 'gulf of aden', 'red sea'], routes: ['Suez-Indian Ocean', 'Gulf-Europe Oil', 'Red Sea Transit'], threatLevel: 'critical', threatDescription: 'JWC Listed Area — active Houthi attacks on commercial shipping' },
-  { id: 'panama', name: 'Panama Canal', lat: 9.08, lon: -79.68, primaryKeywords: ['panama canal'], areaKeywords: ['panama canal', 'panama'], routes: ['US East Coast-Asia', 'US East Coast-South America', 'Atlantic-Pacific Bulk'], threatLevel: 'normal', threatDescription: '' },
-  { id: 'taiwan', name: 'Taiwan Strait', lat: 24.0, lon: 119.5, primaryKeywords: ['taiwan strait', 'formosa'], areaKeywords: ['taiwan strait', 'formosa', 'taiwan', 'south china sea'], routes: ['China-Japan Trade', 'Korea-Southeast Asia', 'Pacific Semiconductor'], threatLevel: 'elevated', threatDescription: 'Cross-strait military tensions and PLA exercises' },
+  { id: 'suez', name: 'Suez Canal', lat: 30.45, lon: 32.35, primaryKeywords: ['suez canal', 'suez'], areaKeywords: ['suez canal', 'suez', 'gulf of suez', 'red sea'], routes: ['China-Europe (Suez)', 'Gulf-Europe Oil', 'Qatar LNG-Europe'], threatLevel: 'high', threatDescription: 'JWC Listed Area — adjacent to active Red Sea conflict and Iran-Israel war spillover', directions: ['northbound', 'southbound'] },
+  { id: 'malacca_strait', name: 'Strait of Malacca', lat: 2.5, lon: 101.5, primaryKeywords: ['strait of malacca', 'malacca'], areaKeywords: ['strait of malacca', 'malacca', 'singapore strait'], routes: ['China-Middle East Oil', 'China-Europe (via Suez)', 'Japan-Middle East Oil'], threatLevel: 'normal', threatDescription: '', directions: ['northbound', 'southbound'] },
+  { id: 'hormuz_strait', name: 'Strait of Hormuz', lat: 26.56, lon: 56.25, primaryKeywords: ['strait of hormuz', 'hormuz'], areaKeywords: ['strait of hormuz', 'hormuz', 'persian gulf', 'arabian gulf', 'gulf of oman', 'iran naval', 'iran military'], routes: ['Gulf Oil Exports', 'Qatar LNG', 'Iran Exports'], threatLevel: 'war_zone', threatDescription: 'Active conflict — Iran-Israel war; Iranian naval blockade risk and mines reported in Persian Gulf', directions: ['eastbound', 'westbound'] },
+  { id: 'bab_el_mandeb', name: 'Bab el-Mandeb', lat: 12.58, lon: 43.33, primaryKeywords: ['bab el-mandeb', 'bab al-mandab'], areaKeywords: ['bab el-mandeb', 'bab al-mandab', 'mandeb', 'aden', 'houthi', 'yemen', 'gulf of aden', 'red sea'], routes: ['Suez-Indian Ocean', 'Gulf-Europe Oil', 'Red Sea Transit'], threatLevel: 'critical', threatDescription: 'JWC Listed Area — active Houthi attacks on commercial shipping', directions: ['northbound', 'southbound'] },
+  { id: 'panama', name: 'Panama Canal', lat: 9.08, lon: -79.68, primaryKeywords: ['panama canal'], areaKeywords: ['panama canal', 'panama'], routes: ['US East Coast-Asia', 'US East Coast-South America', 'Atlantic-Pacific Bulk'], threatLevel: 'normal', threatDescription: '', directions: ['northbound', 'southbound'] },
+  { id: 'taiwan_strait', name: 'Taiwan Strait', lat: 24.0, lon: 119.5, primaryKeywords: ['taiwan strait', 'formosa'], areaKeywords: ['taiwan strait', 'formosa', 'taiwan', 'south china sea'], routes: ['China-Japan Trade', 'Korea-Southeast Asia', 'Pacific Semiconductor'], threatLevel: 'elevated', threatDescription: 'Cross-strait military tensions and PLA exercises', directions: ['northbound', 'southbound'] },
+  { id: 'cape_of_good_hope', name: 'Cape of Good Hope', lat: -34.36, lon: 18.49, primaryKeywords: ['cape of good hope', 'good hope'], areaKeywords: ['cape of good hope', 'good hope', 'cape town', 'south africa', 'cape agulhas'], routes: ['Asia-Europe (Cape Route)', 'Gulf-Americas Oil', 'Suez Bypass'], threatLevel: 'normal', threatDescription: '', directions: ['eastbound', 'westbound'] },
+  { id: 'gibraltar', name: 'Strait of Gibraltar', lat: 35.96, lon: -5.35, primaryKeywords: ['strait of gibraltar', 'gibraltar'], areaKeywords: ['strait of gibraltar', 'gibraltar', 'mediterranean', 'algeciras', 'tangier'], routes: ['Atlantic-Mediterranean', 'Gulf-Europe Oil (final leg)', 'India-Europe'], threatLevel: 'normal', threatDescription: '', directions: ['eastbound', 'westbound'] },
+  { id: 'bosphorus', name: 'Bosphorus Strait', lat: 41.12, lon: 29.05, primaryKeywords: ['bosphorus', 'bosporus'], areaKeywords: ['bosphorus', 'bosporus', 'istanbul', 'marmara', 'black sea', 'turkish straits'], routes: ['Russia Black Sea Exports', 'Ukraine Grain', 'Caspian Oil Transit'], threatLevel: 'elevated', threatDescription: 'Montreux Convention restrictions; elevated due to Russia-Ukraine war and periodic Turkish traffic controls', directions: ['northbound', 'southbound'] },
+  { id: 'dardanelles', name: 'Dardanelles', lat: 40.20, lon: 26.40, primaryKeywords: ['dardanelles', 'canakkale'], areaKeywords: ['dardanelles', 'canakkale', 'gallipoli', 'aegean', 'marmara', 'turkish straits'], routes: ['Russia Black Sea Exports', 'Ukraine Grain', 'Aegean-Marmara Transit'], threatLevel: 'elevated', threatDescription: 'Montreux Convention restrictions; elevated due to Russia-Ukraine war and Turkish traffic management', directions: ['northbound', 'southbound'] },
 ];
 
 function normalizeText(input: string): string {
@@ -203,15 +234,36 @@ interface ChokepointFetchResult {
   upstreamUnavailable: boolean;
 }
 
+function buildDirectionalDwt(cp: ChokepointConfig, dwtData: ChokepointDwtData | null): DirectionalDwt[] {
+  const upstream = dwtData?.[cp.id];
+  if (upstream?.length) {
+    // Use upstream data, matching on direction label
+    const upstreamByDir = new Map(upstream.map(d => [d.direction, d]));
+    return cp.directions.map((dir): DirectionalDwt => {
+      const match = upstreamByDir.get(dir);
+      return match
+        ? { direction: dir, dwtThousandTonnes: match.dwtThousandTonnes, wowChangePct: match.wowChangePct }
+        : { direction: dir, dwtThousandTonnes: 0, wowChangePct: 0 };
+    });
+  }
+  // Fallback: zero-filled when upstream unavailable or key not configured
+  return cp.directions.map((dir): DirectionalDwt => ({
+    direction: dir,
+    dwtThousandTonnes: 0,
+    wowChangePct: 0,
+  }));
+}
+
 async function fetchChokepointData(): Promise<ChokepointFetchResult> {
   const ctx = makeInternalCtx();
 
   let navFailed = false;
   let vesselFailed = false;
 
-  const [navResult, vesselResult] = await Promise.all([
+  const [navResult, vesselResult, dwtData] = await Promise.all([
     listNavigationalWarnings(ctx, { area: '', pageSize: 0, cursor: '' }).catch((): ListNavigationalWarningsResponse => { navFailed = true; return { warnings: [], pagination: undefined }; }),
     getVesselSnapshot(ctx, { neLat: 90, neLon: 180, swLat: -90, swLon: -180 }).catch((): GetVesselSnapshotResponse => { vesselFailed = true; return { snapshot: undefined }; }),
+    getDwtDepartures().catch((): ChokepointDwtData | null => null),
   ]);
 
   const warnings = navResult.warnings || [];
@@ -262,6 +314,8 @@ async function fetchChokepointData(): Promise<ChokepointFetchResult> {
       congestionLevel,
       affectedRoutes: cp.routes,
       description: descriptions.join('; '),
+      directions: cp.directions,
+      directionalDwt: buildDirectionalDwt(cp, dwtData),
     };
   });
 
