@@ -7,6 +7,7 @@ import type {
 import { cachedFetchJson } from '../../../_shared/redis';
 import { sha256Hex } from './_shared';
 import { CHROME_UA } from '../../../_shared/constants';
+import { isProviderAvailable } from '../../../_shared/llm-health';
 
 const DEDUCT_TIMEOUT_MS = 120_000;
 const DEDUCT_CACHE_TTL = 3600;
@@ -34,6 +35,11 @@ export async function deductSituation(
     if (!query) return { analysis: '', model: '', provider: 'skipped' };
 
     const cacheKey = `deduct:situation:v1:${(await sha256Hex(query.toLowerCase() + '|' + geoContext.toLowerCase())).slice(0, 16)}`;
+
+    // Check provider availability BEFORE caching — null from downtime must not be cached
+    if (!(await isProviderAvailable(apiUrl))) {
+        return { analysis: '', model: '', provider: 'unavailable' };
+    }
 
     const cached = await cachedFetchJson<{ analysis: string; model: string; provider: string }>(
         cacheKey,

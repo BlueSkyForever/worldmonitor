@@ -9,6 +9,7 @@ import { cachedFetchJson } from '../../../_shared/redis';
 import { markNoCacheResponse } from '../../../_shared/response-headers';
 import { UPSTREAM_TIMEOUT_MS, GROQ_API_URL, GROQ_MODEL, buildClassifyCacheKey } from './_shared';
 import { CHROME_UA } from '../../../_shared/constants';
+import { isProviderAvailable } from '../../../_shared/llm-health';
 
 // ========================================================================
 // Constants
@@ -52,6 +53,12 @@ export async function classifyEvent(
   const model = process.env.LLM_MODEL || GROQ_MODEL;
 
   const cacheKey = await buildClassifyCacheKey(title);
+
+  // Check provider availability BEFORE caching — null from downtime must not be cached
+  if (!(await isProviderAvailable(apiUrl))) {
+    markNoCacheResponse(ctx.request);
+    return { classification: undefined };
+  }
 
   let cached: { level: string; category: string; timestamp: number } | null = null;
   try {

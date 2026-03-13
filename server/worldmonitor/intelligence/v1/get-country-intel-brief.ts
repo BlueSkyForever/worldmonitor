@@ -7,6 +7,7 @@ import type {
 import { cachedFetchJson } from '../../../_shared/redis';
 import { UPSTREAM_TIMEOUT_MS, GROQ_API_URL, GROQ_MODEL, TIER1_COUNTRIES, sha256Hex } from './_shared';
 import { CHROME_UA } from '../../../_shared/constants';
+import { isProviderAvailable } from '../../../_shared/llm-health';
 
 // ========================================================================
 // Constants
@@ -22,17 +23,19 @@ export async function getCountryIntelBrief(
   ctx: ServerContext,
   req: GetCountryIntelBriefRequest,
 ): Promise<GetCountryIntelBriefResponse> {
+  const apiKey = process.env.LLM_API_KEY || process.env.GROQ_API_KEY;
+  const apiUrl = process.env.LLM_API_URL || GROQ_API_URL;
+  const model = process.env.LLM_MODEL || GROQ_MODEL;
+
   const empty: GetCountryIntelBriefResponse = {
     countryCode: req.countryCode,
     countryName: '',
     brief: '',
-    model: GROQ_MODEL,
+    model,
     generatedAt: Date.now(),
   };
 
   if (!req.countryCode) return empty;
-
-  const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) return empty;
 
   let contextSnapshot = '';
@@ -66,6 +69,11 @@ Rules:
 - Use plain language, not jargon
 - If a context snapshot is provided, explicitly reflect each non-zero signal category in the brief${lang === 'fr' ? '\n- IMPORTANT: You MUST respond ENTIRELY in French language.' : ''}`;
 
+  // Check provider availability BEFORE caching — null from downtime must not be cached
+  if (!(await isProviderAvailable(apiUrl))) {
+    return empty;
+  }
+
   let result: GetCountryIntelBriefResponse | null = null;
   try {
     result = await cachedFetchJson<GetCountryIntelBriefResponse>(cacheKey, INTEL_CACHE_TTL, async () => {
@@ -77,11 +85,11 @@ Rules:
           userPromptParts.push(`Context snapshot:\n${contextSnapshot}`);
         }
 
-        const resp = await fetch(GROQ_API_URL, {
+        const resp = await fetch(apiUrl, {
           method: 'POST',
           headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', 'User-Agent': CHROME_UA },
           body: JSON.stringify({
-            model: GROQ_MODEL,
+            model,
             messages: [
               { role: 'system', content: systemPrompt },
               { role: 'user', content: userPromptParts.join('\n\n') },
@@ -101,7 +109,7 @@ Rules:
           countryCode: req.countryCode,
           countryName,
           brief,
-          model: GROQ_MODEL,
+          model,
           generatedAt: Date.now(),
         };
       } catch {
