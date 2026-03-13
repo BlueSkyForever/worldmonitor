@@ -13,6 +13,7 @@ import {
   getCacheKey,
 } from './_shared';
 import { CHROME_UA } from '../../../_shared/constants';
+import { isProviderAvailable } from '../../../_shared/llm-health';
 
 // ======================================================================
 // Reasoning preamble detection
@@ -87,6 +88,21 @@ export async function summarizeArticle(
 
   try {
     const cacheKey = getCacheKey(headlines, mode, sanitizedGeoContext, variant, lang);
+
+    // Check provider availability BEFORE caching — null from downtime must not be cached
+    if (!(await isProviderAvailable(apiUrl))) {
+      return {
+        summary: '',
+        model: '',
+        provider: provider,
+        tokens: 0,
+        fallback: true,
+        error: '',
+        errorType: '',
+        status: 'SUMMARIZE_STATUS_ERROR',
+        statusDetail: 'Provider unavailable',
+      };
+    }
 
     // Single atomic call — source tracking happens inside cachedFetchJsonWithMeta,
     // eliminating the TOCTOU race between a separate getCachedJson and cachedFetchJson.

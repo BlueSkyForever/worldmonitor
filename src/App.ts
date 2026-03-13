@@ -383,6 +383,7 @@ export class App {
       unifiedSettings: null,
       pizzintIndicator: null,
       correlationEngine: null,
+      llmStatusIndicator: null,
       countryBriefPage: null,
       countryTimeline: null,
       positivePanel: null,
